@@ -1,0 +1,779 @@
+================================================================================
+                     PASSWORD VAULT - RESEARCH, TESTING AND DEVELOPMENT LOG
+================================================================================
+
+
+================================================================================
+SECTION 1: RESEARCH
+================================================================================
+
+--------------------------------------------------------------------------------
+1.1 LANGUAGE COMPARISON: PYTHON vs C# vs JAVA
+--------------------------------------------------------------------------------
+
+Before development began, three languages were compared to determine the most
+suitable choice for this project.
+
+Criteria            Python                  C#                      Java
+-----------         ----------------------  ----------------------  ----------------------
+Team Knowledge      High                    Low                     Low
+Security Libraries  argon2-cffi,            BouncyCastle            Bouncy Castle
+                    pycryptodome            (third-party)           (third-party)
+GUI Framework       Tkinter (built-in)      WinForms / WPF          JavaFX / Swing
+Setup Speed         Fast                    Moderate                Slow
+Deployment          Script-based            Requires .NET runtime   Requires JVM
+Cross-platform      Yes                     Limited (Windows)       Yes
+Development Speed   Fast                    Moderate                Slow
+
+Decision: Python was selected based on the team's existing technical knowledge,
+availability of security libraries and speed of development.
+
+Python version used: 3.12
+
+
+--------------------------------------------------------------------------------
+1.2 SECURITY TECHNOLOGY RESEARCH
+--------------------------------------------------------------------------------
+
+ARGON2ID - Master Password Hashing
+------------------------------------
+Argon2id is a memory-hard password hashing algorithm and the winner of the
+Password Hashing Competition (2015). It is recommended by OWASP for password
+storage due to its resistance to GPU-based brute-force attacks and side-channel
+attacks.
+
+Parameters used in this application:
+  - time_cost:    2 iterations
+  - memory_cost:  65536 KB (64 MB)
+  - parallelism:  2 threads
+  - hash_length:  32 bytes
+
+Why Argon2id over alternatives:
+  - bcrypt:  limited to 72-character passwords, no memory hardness
+  - scrypt:  memory-hard but vulnerable to side-channel attacks
+  - PBKDF2:  not memory-hard, weaker against modern hardware attacks
+  - Argon2id: combines memory hardness and side-channel resistance
+
+Reference:
+Biryukov, A., Dinu, D. and Khovratovich, D. (2016) 'Argon2: New Generation
+of Memory-Hard Functions for Password Hashing and Other Applications',
+IEEE European Symposium on Security and Privacy, pp. 292-302.
+Available at: https://www.password-hashing.net/argon2-specs.pdf
+(Accessed: 2024).
+
+OWASP (2023) Password Storage Cheat Sheet. Available at:
+https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html
+(Accessed: 2024).
+
+
+AES-256-GCM - Vault Entry Encryption
+--------------------------------------
+AES-256-GCM (Advanced Encryption Standard, 256-bit key, Galois/Counter Mode)
+is an authenticated encryption algorithm. It provides both confidentiality
+(data cannot be read) and integrity (altered data is detected and rejected).
+
+Parameters used in this application:
+  - Key size:  256 bits (32 bytes), derived from master password
+  - Nonce:     12 bytes, randomly generated per encryption
+  - Tag:       16 bytes, used to verify data integrity on decryption
+
+What is encrypted:
+  - Entry title
+  - Username
+  - Password
+  - Notes
+  - Category
+
+Why AES-256-GCM over alternatives:
+  - AES-CBC:           no integrity check, vulnerable to padding oracle attacks
+  - AES-CTR:           no integrity check
+  - ChaCha20-Poly1305: strong alternative but AES-GCM is more widely standardised
+  - AES-256-GCM:       authenticated, standardised by NIST, widely used
+
+Reference:
+Dworkin, M. (2007) Recommendation for Block Cipher Modes of Operation:
+Galois/Counter Mode (GCM) and GMAC. NIST Special Publication 800-38D.
+Available at: https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-38d.pdf
+(Accessed: 2024).
+
+McGrew, D. and Viega, J. (2004) 'The Galois/Counter Mode of Operation (GCM)',
+Submission to NIST. Available at:
+https://csrc.nist.gov/groups/ST/toolkit/BCM/documents/proposedmodes/gcm/gcm-spec.pdf
+(Accessed: 2024).
+
+
+KEY DERIVATION
+---------------
+The encryption key is derived from the master password using Argon2id as a
+Key Derivation Function (KDF). A random 16-byte salt is generated on first
+setup and stored in the database. The derived key is held in memory only
+during an authenticated session and cleared on Lock.
+
+This means:
+  - The key is never stored on disk
+  - Without the master password, the vault cannot be decrypted
+  - Each installation has a unique salt, preventing rainbow table attacks
+
+
+--------------------------------------------------------------------------------
+1.3 LOCAL STORAGE - SQLITE
+--------------------------------------------------------------------------------
+SQLite was chosen for local data storage because:
+  - No server required
+  - Built into Python (no extra dependency)
+  - Single file database (vault.db), easy to manage
+  - Sufficient for a single-user local application
+
+Database schema (final version after updates):
+
+  admin table:
+    - id         INTEGER PRIMARY KEY (always 1, single admin)
+    - hash       TEXT    (Argon2id hash of master password)
+    - kdf_salt   BLOB    (random salt for key derivation)
+
+  entries table:
+    - id         INTEGER PRIMARY KEY AUTOINCREMENT
+    - title      BLOB    (AES-256-GCM encrypted)
+    - username   BLOB    (AES-256-GCM encrypted)
+    - password   BLOB    (AES-256-GCM encrypted)
+    - notes      BLOB    (AES-256-GCM encrypted)
+    - category   BLOB    (AES-256-GCM encrypted) -- added in v2
+    - created_at TEXT    (timestamp)
+
+Note: The category column was added after the initial version. A migration
+was added to database.py so existing vault.db files are updated automatically
+on next launch without losing any data.
+
+
+================================================================================
+SECTION 2: DEVELOPMENT TIMELINE
+================================================================================
+
+--------------------------------------------------------------------------------
+2.1 VERSION 1 - INITIAL BUILD
+--------------------------------------------------------------------------------
+
+The first version of the application was built with the following features:
+
+  - First-run setup screen to create a master password
+  - Login screen with Argon2id password verification
+  - Vault dashboard showing a list of saved entries
+  - Add, Edit, Delete and Lock functionality
+  - All fields encrypted with AES-256-GCM before storage
+  - Encryption key derived from master password, held in memory only
+  - No internet connection required
+
+Files created:
+  - main.py       (Tkinter UI)
+  - auth.py       (Argon2id hashing)
+  - crypto.py     (AES-256-GCM encryption and key derivation)
+  - database.py   (SQLite schema)
+  - requirements.txt
+
+
+--------------------------------------------------------------------------------
+2.2 FEEDBACK RECEIVED AFTER VERSION 1
+--------------------------------------------------------------------------------
+
+After the initial build was reviewed, the following issues were identified:
+
+  CRITICAL:
+  - Saved passwords could not be read. The Edit window showed only *********
+    and copying it copied the asterisks, not the actual password.
+  - Lock did not always lock. The Enter key binding set during login remained
+    active in the vault. Pressing Enter opened a second copy of the vault.
+    Clicking Lock on one copy left the other visible with entries showing.
+
+  MEDIUM:
+  - A one-character master password was accepted. No minimum length enforced.
+  - No limit on failed login attempts, allowing unlimited brute-force.
+  - No auto-lock after inactivity.
+
+  MINOR:
+  - requirements.txt had no version numbers pinned.
+  - vault.db was not excluded from version control.
+
+  DOCUMENTATION:
+  - Python version not specified (too vague).
+  - No evidence of language comparison (Python vs C# vs Java).
+  - Titles and usernames are also encrypted, not just passwords and notes
+    (the original description undersold the encryption coverage).
+
+
+--------------------------------------------------------------------------------
+2.3 VERSION 2 - FIXES AND IMPROVEMENTS
+--------------------------------------------------------------------------------
+
+Based on the feedback, the following changes were made:
+
+  BUG FIXES:
+  1. Show/Copy buttons added to the password field in the entry dialog.
+     The Show button toggles between hidden (*) and visible text.
+     The Copy button reads the decrypted value directly from memory.
+
+  2. root.unbind("<Return>") added immediately after successful login,
+     preventing the Enter key from triggering login again inside the vault.
+
+  3. Minimum master password length set to 8 characters. An error message
+     is shown if the user tries to create a shorter password.
+
+  NEW FEATURES ADDED:
+  4. Login attempt limit: after 5 failed attempts, a 30-second lockout
+     is applied. A countdown message is shown to the user.
+
+  5. Auto-lock: the vault automatically locks after 5 minutes of no mouse
+     or keyboard activity. The timer resets on any interaction.
+
+  6. Password generator: a Gen button in the entry dialog generates a
+     random 16-character strong password (uppercase, lowercase, digits,
+     symbols). The generated password is shown in plain text automatically.
+
+  7. Password strength indicator: shows Weak (red), Medium (orange) or
+     Strong (green) as the user types or generates a password.
+
+  8. Search bar: filters the entry list in real time as the user types.
+
+  9. Categories: each entry can be assigned a category (e.g. Banking,
+     Social Media). A dropdown filter allows filtering by category.
+     The category field is encrypted along with all other fields.
+
+  10. Double-click to open: double-clicking an entry in the list opens
+      the Edit dialog directly.
+
+  11. Alphabetical sorting: entries are always displayed A-Z by title.
+
+  INFRASTRUCTURE:
+  - requirements.txt updated with pinned version numbers.
+  - .gitignore created to exclude vault.db from version control.
+  - README.md created with installation and usage instructions.
+  - database.py updated with automatic migration for existing vault.db
+    files to add the category column without data loss.
+
+
+================================================================================
+SECTION 3: TESTING
+================================================================================
+
+All tests below were run against Version 2 (final version).
+For each test: record the actual result, pass/fail, date and tester name.
+Keep failed tests in the log - a fail, a fix and a passing retest is evidence.
+
+--------------------------------------------------------------------------------
+3.1 FUNCTIONAL TESTING
+--------------------------------------------------------------------------------
+
+Test ID:  FT-01
+Test:     First-run setup - valid master password
+Steps:    1. Delete vault.db if it exists
+          2. Run python main.py
+          3. Enter a password of 8 or more characters
+          4. Confirm the password
+          5. Click Create
+Expected: Success message shown, login screen appears
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-02
+Test:     First-run setup - password too short (BUG-03 retest)
+Steps:    1. Delete vault.db if it exists
+          2. Run python main.py
+          3. Enter a password of fewer than 8 characters
+          4. Click Create
+Expected: Error message "Master password must be at least 8 characters"
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-03
+Test:     First-run setup - passwords do not match
+Steps:    1. Delete vault.db if it exists
+          2. Run python main.py
+          3. Enter a valid password
+          4. Enter a different password in Confirm field
+          5. Click Create
+Expected: Error message "Passwords do not match"
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-04
+Test:     Login - correct master password
+Steps:    1. Run python main.py
+          2. Enter the correct master password
+          3. Click Unlock
+Expected: Vault dashboard opens
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-05
+Test:     Login - wrong master password
+Steps:    1. Run python main.py
+          2. Enter an incorrect master password
+          3. Click Unlock
+Expected: Error message showing attempts remaining
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-06
+Test:     Login attempt lockout (BUG-04 retest)
+Steps:    1. Run python main.py
+          2. Enter a wrong password 5 times in a row
+Expected: Lockout message shown, login disabled for 30 seconds
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-07
+Test:     Add a new entry with category
+Steps:    1. Log in to the vault
+          2. Click Add
+          3. Fill in title, username, password, notes and category
+          4. Click Save
+Expected: Entry appears in the vault list with category shown
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-08
+Test:     View a saved entry (BUG-01 retest)
+Steps:    1. Log in to the vault
+          2. Select an existing entry
+          3. Click Edit
+Expected: Dialog opens with correct decrypted values. Password field shows
+          asterisks. Show and Copy buttons are visible.
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-09
+Test:     Show saved password
+Steps:    1. Open an existing entry via Edit
+          2. Click the Show button next to the password field
+Expected: Password is revealed in plain text. Clicking Show again hides it.
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-10
+Test:     Copy saved password
+Steps:    1. Open an existing entry via Edit
+          2. Click the Copy button next to the password field
+          3. Paste into Notepad
+Expected: The actual password text is pasted, not asterisks
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-11
+Test:     Password generator
+Steps:    1. Click Add to open a new entry dialog
+          2. Click the Gen button next to the password field
+Expected: A strong random password is generated and shown in plain text.
+          Strength indicator shows "Strong" in green.
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-12
+Test:     Password strength indicator
+Steps:    1. Open Add or Edit dialog
+          2. Type a short simple password (e.g. "abc")
+          3. Type a medium password (e.g. "Password1")
+          4. Type a strong password (e.g. "P@ssw0rd!2024")
+Expected: Indicator shows Weak (red), Medium (orange), Strong (green)
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-13
+Test:     Search bar filters entries
+Steps:    1. Add at least 3 entries with different titles
+          2. Type part of one title in the search bar
+Expected: Only matching entries are shown in the list
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-14
+Test:     Category filter
+Steps:    1. Add entries with different categories (e.g. Banking, Social)
+          2. Select a category from the dropdown
+Expected: Only entries in that category are shown
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-15
+Test:     Double-click to open entry
+Steps:    1. Log in to the vault
+          2. Double-click an entry in the list
+Expected: Edit dialog opens for that entry
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-16
+Test:     Alphabetical sorting
+Steps:    1. Add entries with titles starting with different letters
+          2. Observe the order in the list
+Expected: Entries are displayed in A-Z order by title
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-17
+Test:     Edit an existing entry
+Steps:    1. Log in to the vault
+          2. Select an entry and click Edit
+          3. Change the username field
+          4. Click Save
+Expected: Updated username is saved and visible when entry is reopened
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-18
+Test:     Delete an entry
+Steps:    1. Log in to the vault
+          2. Select an entry and click Delete
+          3. Confirm the deletion
+Expected: Entry is removed from the vault list
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-19
+Test:     Lock the vault
+Steps:    1. Log in to the vault
+          2. Click Lock
+Expected: Vault dashboard closes, login screen appears, session key cleared
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-20
+Test:     Enter key does not reopen vault after login (BUG-02 retest)
+Steps:    1. Log in using the Enter key
+          2. Press Enter again while in the vault
+Expected: Nothing happens - no second vault window opens
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  FT-21
+Test:     Auto-lock after inactivity (BUG-05 retest)
+Steps:    1. Log in to the vault
+          2. Do not touch the mouse or keyboard for 5 minutes
+Expected: Vault locks automatically and login screen appears
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+
+--------------------------------------------------------------------------------
+3.2 SECURITY TESTING
+--------------------------------------------------------------------------------
+
+Test ID:  ST-01
+Test:     vault.db is unreadable without master password
+Steps:    1. Add at least one entry to the vault
+          2. Open vault.db in a text editor (e.g. Notepad)
+          3. Search for any saved title, username or password text
+Expected: No plain text visible - only binary/encrypted data
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  ST-02
+Test:     Lock clears the session key from memory
+Steps:    1. Log in to the vault
+          2. Click Lock
+          3. Confirm the vault dashboard is gone and login screen is shown
+Expected: Vault is no longer accessible, login screen shown
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  ST-03
+Test:     Tampered vault.db entry is rejected
+Steps:    1. Add an entry and close the app
+          2. Open vault.db in a hex editor and change one byte in an entry blob
+          3. Reopen the app and log in
+          4. Try to open the tampered entry
+Expected: Decryption fails with an error (AES-GCM authentication tag mismatch)
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  ST-04
+Test:     vault.db is excluded from Git
+Steps:    1. Check the .gitignore file contains vault.db
+          2. Run: git status
+Expected: vault.db does not appear in tracked or untracked files
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+----------
+
+Test ID:  ST-05
+Test:     Generated passwords are strong
+Steps:    1. Open Add entry dialog
+          2. Click Gen 10 times, note each generated password
+Expected: Every generated password scores "Strong" on the strength indicator.
+          Each password is different (random).
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
+
+--------------------------------------------------------------------------------
+3.3 USABILITY TESTING
+--------------------------------------------------------------------------------
+
+Participants should be people outside the development team.
+Do not give instructions - observe where they get stuck.
+Use P1, P2, P3 instead of real names.
+
+Tasks given to participant:
+  1. Create a master password and log in
+  2. Add a new entry with a title, username and password
+  3. Find and reveal the saved password
+  4. Use the search bar to find the entry
+  5. Edit the entry and change the username
+  6. Delete the entry
+  7. Lock the vault
+
+----------
+
+PARTICIPANT: P1
+Date:     _______________
+Tester:   _______________
+
+Task    Description                     Completed   Time Taken  Issues Noted
+------  ------------------------------  ----------  ----------  -------------------------
+1       Create master password          Yes / No    ________    _________________________
+2       Add a new entry                 Yes / No    ________    _________________________
+3       Reveal saved password           Yes / No    ________    _________________________
+4       Use search bar                  Yes / No    ________    _________________________
+5       Edit an entry                   Yes / No    ________    _________________________
+6       Delete an entry                 Yes / No    ________    _________________________
+7       Lock the vault                  Yes / No    ________    _________________________
+
+What was easy?      _______________________________________________________________
+What was confusing? _______________________________________________________________
+What would you change? _____________________________________________________________
+
+----------
+
+PARTICIPANT: P2
+Date:     _______________
+Tester:   _______________
+
+Task    Description                     Completed   Time Taken  Issues Noted
+------  ------------------------------  ----------  ----------  -------------------------
+1       Create master password          Yes / No    ________    _________________________
+2       Add a new entry                 Yes / No    ________    _________________________
+3       Reveal saved password           Yes / No    ________    _________________________
+4       Use search bar                  Yes / No    ________    _________________________
+5       Edit an entry                   Yes / No    ________    _________________________
+6       Delete an entry                 Yes / No    ________    _________________________
+7       Lock the vault                  Yes / No    ________    _________________________
+
+What was easy?      _______________________________________________________________
+What was confusing? _______________________________________________________________
+What would you change? _____________________________________________________________
+
+----------
+
+PARTICIPANT: P3
+Date:     _______________
+Tester:   _______________
+
+Task    Description                     Completed   Time Taken  Issues Noted
+------  ------------------------------  ----------  ----------  -------------------------
+1       Create master password          Yes / No    ________    _________________________
+2       Add a new entry                 Yes / No    ________    _________________________
+3       Reveal saved password           Yes / No    ________    _________________________
+4       Use search bar                  Yes / No    ________    _________________________
+5       Edit an entry                   Yes / No    ________    _________________________
+6       Delete an entry                 Yes / No    ________    _________________________
+7       Lock the vault                  Yes / No    ________    _________________________
+
+What was easy?      _______________________________________________________________
+What was confusing? _______________________________________________________________
+What would you change? _____________________________________________________________
+
+
+================================================================================
+SECTION 4: BUG LOG
+================================================================================
+
+Bug ID:   BUG-01
+Title:    Saved passwords could not be read in Edit dialog
+Found:    During review of Version 1
+Severity: High - breaks core functionality
+Cause:    Password Entry widget always had show="*" with no way to reveal it.
+          Copying the field copied asterisks, not the actual password.
+Fix:      Added Show button (toggles show="" / show="*") and Copy button
+          that reads the decrypted value directly from the StringVar in memory.
+Status:   FIXED in Version 2
+Retest:   FT-08, FT-09
+
+----------
+
+Bug ID:   BUG-02
+Title:    Pressing Enter in vault opened a second vault window
+Found:    During review of Version 1
+Severity: High - Lock button left original vault visible with entries showing
+Cause:    root.bind("<Return>") set in show_login() was never removed.
+          After login, pressing Enter called on_login() again, opening a
+          second vault frame on top of the first.
+Fix:      Added root.unbind("<Return>") immediately after successful login,
+          before show_vault() is called.
+Status:   FIXED in Version 2
+Retest:   FT-20
+
+----------
+
+Bug ID:   BUG-03
+Title:    One-character master password was accepted
+Found:    During review of Version 1
+Severity: Medium - weakens security of master password
+Cause:    Setup only checked for an empty string, not minimum length.
+Fix:      Changed check to if len(pw) < 8 with a clear error message.
+Status:   FIXED in Version 2
+Retest:   FT-02
+
+----------
+
+Bug ID:   BUG-04
+Title:    No limit on failed login attempts
+Found:    During security review of Version 1
+Severity: Medium - allows unlimited brute-force attempts on master password
+Cause:    No attempt counter or lockout mechanism implemented.
+Fix:      Added attempt counter. After 5 failed attempts, login is disabled
+          for 30 seconds. Remaining attempts shown to user after each failure.
+Status:   FIXED in Version 2
+Retest:   FT-06
+
+----------
+
+Bug ID:   BUG-05
+Title:    No auto-lock after inactivity
+Found:    During security review of Version 1
+Severity: Low - vault remains open if user walks away from their computer
+Cause:    No inactivity timer implemented.
+Fix:      Added a 5-minute inactivity timer using Tkinter's after() method.
+          Timer resets on any mouse movement or key press.
+          On timeout, session key is cleared and login screen is shown.
+Status:   FIXED in Version 2
+Retest:   FT-21
+
+
+================================================================================
+SECTION 5: FEATURES ADDED IN VERSION 2 (BEYOND BUG FIXES)
+================================================================================
+
+Feature           Description
+----------------  --------------------------------------------------------------
+Password Gen      Gen button generates a random 16-character strong password
+                  containing uppercase, lowercase, digits and symbols.
+
+Strength Meter    Live indicator (Weak/Medium/Strong) shown as user types or
+                  generates a password. Colour coded: red, orange, green.
+
+Search Bar        Filters the entry list in real time as the user types.
+                  Ignores placeholder text when empty.
+
+Categories        Each entry can have a category (e.g. Banking, Social Media).
+                  Stored encrypted. Dropdown filter in the vault dashboard.
+                  Existing vault.db files are migrated automatically.
+
+Double-click      Double-clicking an entry opens the Edit dialog directly.
+
+A-Z Sorting       Entries always displayed in alphabetical order by title.
+
+Login Lockout     5 failed attempts triggers a 30-second lockout.
+
+Auto-lock         Vault locks after 5 minutes of no mouse or keyboard activity.
+
+
+================================================================================
+END OF DOCUMENT
+================================================================================

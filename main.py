@@ -1,6 +1,6 @@
 import os
 import string
-import random
+import secrets
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -44,8 +44,8 @@ def _password_strength(pw: str) -> tuple[str, str]:
 def _generate_password(length=16) -> str:
     alphabet = string.ascii_letters + string.digits + string.punctuation
     while True:
-        pw = "".join(random.choices(alphabet, k=length))
-        if (_password_strength(pw)[0] == "Strong"):
+        pw = "".join(secrets.choice(alphabet) for _ in range(length))
+        if _password_strength(pw)[0] == "Strong":
             return pw
 
 
@@ -182,16 +182,24 @@ def show_vault(root: tk.Tk):
         entries_cache.clear()
         with get_connection() as conn:
             rows = conn.execute(
-                "SELECT id, title, category FROM entries ORDER BY title ASC"
+                "SELECT id, title, category FROM entries"
             ).fetchall()
 
         categories = {"All"}
         all_entries = []
         for row_id, title_blob, cat_blob in rows:
-            title = _dec(title_blob)
-            category = _dec(cat_blob) if cat_blob else ""
+            try:
+                title = _dec(title_blob)
+            except Exception:
+                title = "[corrupted]"
+            try:
+                category = _dec(cat_blob) if cat_blob else ""
+            except Exception:
+                category = ""
             categories.add(category or "Uncategorised")
             all_entries.append((row_id, title, category))
+
+        all_entries.sort(key=lambda x: x[1].lower())
 
         category_menu["values"] = sorted(categories)
 
@@ -219,13 +227,18 @@ def show_vault(root: tk.Tk):
                     (entry_id,)
                 ).fetchone()
             if row:
-                existing = {
-                    "title":    _dec(row[0]),
-                    "username": _dec(row[1]),
-                    "password": _dec(row[2]),
-                    "notes":    _dec(row[3]),
-                    "category": _dec(row[4]) if row[4] else "",
-                }
+                try:
+                    existing = {
+                        "title":    _dec(row[0]),
+                        "username": _dec(row[1]),
+                        "password": _dec(row[2]),
+                        "notes":    _dec(row[3]),
+                        "category": _dec(row[4]) if row[4] else "",
+                    }
+                except Exception:
+                    messagebox.showerror("Error", "This entry is corrupted and cannot be opened.", parent=dlg)
+                    dlg.destroy()
+                    return
 
         dlg = tk.Toplevel(root)
         dlg.title("Edit Entry" if entry_id else "New Entry")
@@ -344,6 +357,10 @@ def show_vault(root: tk.Tk):
         if auto_lock_id["id"]:
             root.after_cancel(auto_lock_id["id"])
         session["key"] = None
+        # close any open entry dialogs before destroying the vault frame
+        for widget in root.winfo_children():
+            if isinstance(widget, tk.Toplevel):
+                widget.destroy()
         frame.destroy()
         show_login(root)
 

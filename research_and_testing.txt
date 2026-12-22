@@ -533,6 +533,21 @@ Date:     _______________
 Tester:   _______________
 Notes:    _______________________________________________
 
+----------
+
+Test ID:  FT-22
+Test:     Auto-lock closes open Edit window (BUG-06 retest)
+Steps:    1. Log in to the vault
+          2. Open an entry via Edit
+          3. Click Show to reveal the password
+          4. Do not touch the mouse or keyboard for 5 minutes
+Expected: Both the Edit window and vault close. Login screen appears.
+          The password is no longer visible.
+Result:   [ ] Pass  [ ] Fail
+Date:     _______________
+Tester:   _______________
+Notes:    _______________________________________________
+
 
 --------------------------------------------------------------------------------
 3.2 SECURITY TESTING
@@ -746,8 +761,93 @@ Status:   FIXED in Version 2
 Retest:   FT-21
 
 
+Bug ID:   BUG-06
+Title:    Auto-lock left open Edit windows visible with passwords accessible
+Found:    During review of Version 2
+Severity: High - after auto-lock, an open Edit dialog stayed on screen.
+          The Show button still worked, exposing the decrypted password.
+          Clicking Save failed silently because the session key was cleared.
+Cause:    on_lock() only destroyed the vault frame. It did not close any
+          Toplevel dialogs (Edit/Add windows) that were open at the time.
+Fix:      Added a loop in on_lock() that finds and destroys all Toplevel
+          windows before destroying the vault frame and clearing the key.
+Status:   FIXED in Version 3
+Retest:   FT-21 (open an Edit window, wait for auto-lock, confirm dialog closes)
+
+----------
+
+Bug ID:   BUG-07
+Title:    A-Z sorting sorted encrypted bytes, not decrypted titles
+Found:    During review of Version 2 (FT-16 failed)
+Severity: Medium - entries appeared in random order, reordered on every save
+Cause:    The SQL query used ORDER BY title ASC which sorted the raw encrypted
+          BLOB data, not the plain text titles. Encrypted bytes have no
+          meaningful alphabetical order.
+Fix:      Removed ORDER BY from the SQL query. After decrypting all titles,
+          the list is sorted in Python using:
+          all_entries.sort(key=lambda x: x[1].lower())
+Status:   FIXED in Version 3
+Retest:   FT-16
+
+----------
+
+Bug ID:   BUG-08
+Title:    Tampered or corrupted entry caused silent failure or empty list
+Found:    During review of Version 2 (ST-03 failed)
+Severity: Medium - AES-GCM detected the tampered data but the error was not
+          shown to the user. A corrupted title caused the entire list to
+          appear empty with no explanation.
+Cause:    _dec() calls in refresh() and open_entry_dialog() had no error
+          handling. An exception from a bad AES-GCM tag propagated silently.
+Fix (attempt 1 - failed retest):
+          Wrapped _dec() calls in try/except. In open_entry_dialog() the
+          except block called messagebox.showerror(parent=dlg) and dlg.destroy().
+          This caused an UnboundLocalError because dlg is created on line 243,
+          after the try/except block on lines 232-240. dlg did not exist yet
+          when the exception was raised, so the error message never appeared.
+Fix (attempt 2 - correct):
+          Changed parent=dlg to parent=root (root always exists) and removed
+          dlg.destroy() since dlg had not been created yet. The function
+          simply returns after showing the error message.
+          In refresh(): corrupted titles still display as "[corrupted]" so
+          other entries remain visible.
+Status:   FIXED in Version 3 (attempt 2)
+Retest:   ST-03
+
+----------
+
+Bug ID:   BUG-09
+Title:    Password generator used random module instead of secrets
+Found:    During review of Version 2
+Severity: Medium - random is not cryptographically secure and should not
+          be used for password generation
+Cause:    _generate_password() used random.choices() from Python's random
+          module, which is designed for simulations not security.
+Fix:      Replaced import random with import secrets and changed
+          random.choices() to secrets.choice() in a loop.
+Status:   FIXED in Version 3
+Retest:   FT-11, ST-05
+
+----------
+
 ================================================================================
-SECTION 5: FEATURES ADDED IN VERSION 2 (BEYOND BUG FIXES)
+SECTION 5: VERSION 3 - FIXES SUMMARY
+================================================================================
+
+Version 3 addressed all issues found during the second review:
+
+  BUG-06: on_lock() now destroys all open Toplevel dialogs before locking.
+  BUG-07: Sorting moved from SQL to Python, after titles are decrypted.
+  BUG-08: try/except added around all decryption calls in refresh() and
+          open_entry_dialog(). Corrupted entries show [corrupted] label.
+  BUG-09: random module replaced with secrets module for password generation.
+
+Known limitations (not fixed, recorded for risk register):
+  - Login lockout resets if the app is restarted (stored in memory only).
+  - Copied password remains on clipboard until user clears it manually.
+
+================================================================================
+SECTION 6: FEATURES ADDED IN VERSION 2 (BEYOND BUG FIXES)
 ================================================================================
 
 Feature           Description

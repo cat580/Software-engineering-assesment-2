@@ -236,8 +236,7 @@ def show_vault(root: tk.Tk):
                         "category": _dec(row[4]) if row[4] else "",
                     }
                 except Exception:
-                    messagebox.showerror("Error", "This entry is corrupted and cannot be opened.", parent=dlg)
-                    dlg.destroy()
+                    messagebox.showerror("Error", "This entry is corrupted and cannot be opened.", parent=root)
                     return
 
         dlg = tk.Toplevel(root)
